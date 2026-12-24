@@ -50,7 +50,6 @@
 git clone https://github.com/C0derV1be/JustChess.git
 cd JustChess
 
-# Создаём и активируем виртуальное окружение
 python -m venv .venv
 # Windows:
 .venv\Scripts\activate
