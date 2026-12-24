@@ -14,17 +14,41 @@ class ChessMoveSchema(BaseModel):
 
 
 class OllamaService:
-    def __init__(self, host: str, model: str, timeout: float = 30.0):
+    def __init__(self, host: str, default_model: str, timeout: float = 30.0):
         self._client = ollama.Client(host=host, timeout=timeout)
-        self._model = model
+        self.default_model = default_model
 
-    def chat(self, system: str, user: str, history: list[dict] | None = None, temperature: float = 0.7) -> str:
+    def list_models(self) -> list[str]:
+        """Возвращает список установленных в Ollama моделей."""
+        try:
+            resp = self._client.list()
+            models = []
+            for item in getattr(resp, "models", []) or resp.get("models", []):
+                name = getattr(item, "model", None) or item.get("model") or item.get("name")
+                if name:
+                    models.append(name)
+            if self.default_model and self.default_model not in models:
+                models.insert(0, self.default_model)
+            return models or [self.default_model]
+        except Exception:
+            logger.warning("Не удалось получить список моделей Ollama, используем модель по умолчанию")
+            return [self.default_model]
+
+    def chat(
+        self,
+        system: str,
+        user: str,
+        history: list[dict] | None = None,
+        temperature: float = 0.7,
+        model: str | None = None,
+    ) -> str:
+        target_model = model or self.default_model
         messages = [{"role": "system", "content": system}]
         if history:
             messages.extend(trim_history(history))
         messages.append({"role": "user", "content": user})
         try:
-            resp = self._client.chat(model=self._model, messages=messages, options={"temperature": temperature})
+            resp = self._client.chat(model=target_model, messages=messages, options={"temperature": temperature})
             return resp.message.content.strip()
         except Exception as e:
             logger.exception("Ошибка при запросе к чату Ollama")
@@ -37,7 +61,9 @@ class OllamaService:
         ai_color: str,
         temperature: float = 0.1,
         cheat_mode: bool = False,
+        model: str | None = None,
     ) -> Optional[str]:
+        target_model = model or self.default_model
         if cheat_mode:
             system = (
                 f"Ты — шахматный читер. Играешь {ai_color} фигурами. "
@@ -56,7 +82,7 @@ class OllamaService:
 
         try:
             resp = self._client.chat(
-                model=self._model,
+                model=target_model,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                 format=ChessMoveSchema.model_json_schema(),
                 options={"temperature": temperature},
@@ -66,7 +92,7 @@ class OllamaService:
             logger.warning("Structured output в Ollama не сработал, пробуем обычный режим")
             try:
                 resp = self._client.chat(
-                    model=self._model,
+                    model=target_model,
                     messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                     options={"temperature": temperature},
                 )
@@ -85,7 +111,6 @@ class OllamaService:
         except Exception:
             pass
 
-        # Если модель ответила текстом, берем последний упомянутый ход (обычно это итоговый выбор)
         matches = re.findall(r"\b[a-h][1-8][a-h][1-8][qrbn]?\b", raw.lower())
         return matches[-1] if matches else None
 

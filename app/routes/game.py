@@ -1,6 +1,7 @@
 import logging
 import os
 import random
+import time
 import chess
 from flask import Blueprint, jsonify, request, render_template, Response, current_app
 from app.services.game_state import get_session, GameSession
@@ -63,6 +64,8 @@ def _check_missing_king_response(s: GameSession, classification: str, cpl: float
         "classification": classification,
         "cpl": round(cpl, 1),
         "eval": s.last_eval,
+        "white_time": round(s.white_time, 1),
+        "black_time": round(s.black_time, 1),
     })
 
 
@@ -71,23 +74,36 @@ def index():
     s = get_session()
 
     pieces_dir = os.path.join(current_app.static_folder, "vendor", "pieces")
+    required_pieces = ("wP", "wR", "wN", "wB", "wQ", "wK", "bP", "bR", "bN", "bB", "bQ", "bK")
     themes = []
     if os.path.exists(pieces_dir):
         for entry in sorted(os.listdir(pieces_dir)):
             theme_path = os.path.join(pieces_dir, entry)
-            if os.path.isdir(theme_path):
-                ext = "svg" if os.path.exists(os.path.join(theme_path, "wK.svg")) else "png"
-                themes.append({"name": entry, "ext": ext})
+            if not os.path.isdir(theme_path):
+                continue
+            for ext in ("svg", "png", "webp"):
+                if all(os.path.exists(os.path.join(theme_path, f"{p}.{ext}")) for p in required_pieces):
+                    themes.append({"name": entry, "ext": ext})
+                    break
 
     if not themes:
         themes = [{"name": "wikipedia", "ext": "png"}]
+
+    models = ollama_svc.list_models()
+    if s.ollama_model not in models:
+        models.insert(0, s.ollama_model)
 
     initial_state = {
         "fen": s.board.fen(),
         "player_color": s.player_color,
         "current_role": s.current_role,
+        "ollama_model": s.ollama_model,
         "stockfish_level": s.stockfish_level,
         "player_cheat_mode": s.player_cheat_mode,
+        "time_control": s.time_control,
+        "white_time": round(s.white_time, 1),
+        "black_time": round(s.black_time, 1),
+        "increment": s.increment,
         "eval": s.last_eval,
         "history": get_san_history(s.custom_history, s.initial_fen),
         "captured": get_captured_pieces(s.custom_history, s.initial_fen),
@@ -100,6 +116,7 @@ def index():
         player_name=s.player_name,
         ai_name=s.ai_name,
         themes=themes,
+        models=models,
         initial_state=initial_state,
     )
 
@@ -145,6 +162,57 @@ def set_names():
     s.player_name = new_player
     s.ai_name = new_ai
     return jsonify({"status": "success", "player_name": s.player_name, "ai_name": s.ai_name})
+
+
+@bp.post("/set_model")
+def set_model():
+    s = get_session()
+    data = request.get_json(silent=True) or {}
+    model = str(data.get("model", "")).strip()
+    if not model:
+        return jsonify({"error": "Пустое имя модели"}), 400
+    s.ollama_model = model
+    return jsonify({"status": "success", "model": s.ollama_model})
+
+
+@bp.post("/set_time_control")
+def set_time_control():
+    s = get_session()
+    data = request.get_json(silent=True) or {}
+    preset = str(data.get("time_control", "none"))
+    s.set_time_control(preset)
+    return jsonify({
+        "status": "success",
+        "time_control": s.time_control,
+        "white_time": round(s.white_time, 1),
+        "black_time": round(s.black_time, 1),
+        "increment": s.increment,
+    })
+
+
+@bp.post("/timeout")
+def handle_timeout():
+    s = get_session()
+    data = request.get_json(silent=True) or {}
+    loser = data.get("loser")  # "white" или "black"
+    if loser == "white":
+        s.white_time = 0.0
+        result = "0-1"
+        msg = "Время белых вышло! Победа чёрных."
+    else:
+        s.black_time = 0.0
+        result = "1-0"
+        msg = "Время чёрных вышло! Победа белых."
+
+    review = _generate_review(s, msg)
+    return jsonify({
+        "status": "game_over",
+        "game_over": True,
+        "result": result,
+        "review": review,
+        "white_time": round(s.white_time, 1),
+        "black_time": round(s.black_time, 1),
+    })
 
 
 @bp.post("/set_color")
@@ -196,6 +264,17 @@ def make_move():
     if not user_move or not isinstance(user_move, str):
         return jsonify({"error": "Пустой ход"}), 400
 
+    # Синхронизируем остаток времени игрока с клиента и добавляем инкремент после хода
+    if s.time_control != "none" and "player_time" in data:
+        try:
+            rem = max(0.0, float(data["player_time"]))
+            if s.player_color == "white":
+                s.white_time = rem + s.increment
+            else:
+                s.black_time = rem + s.increment
+        except (TypeError, ValueError):
+            pass
+
     is_cheat = False
     player_chess_color = chess.WHITE if s.player_color == "white" else chess.BLACK
 
@@ -223,12 +302,10 @@ def make_move():
         except Exception:
             return jsonify({"error": "Неверный формат хода", "fen": s.board.fen()}), 400
 
-    # Проверка: не съел ли игрок короля ИИ
     king_check = _check_missing_king_response(s, "Чит 😈" if is_cheat else "Мат", 0.0)
     if king_check:
         return king_check
 
-    # Оценка точности хода игрока (Centipawn Loss)
     eval_before = s.last_eval
     eval_after_player = engine.analyse(s.board, time_limit=0.15)
     if eval_after_player is None:
@@ -256,15 +333,23 @@ def make_move():
     if s.board.is_game_over():
         return _game_over_response(s, classification=classification, cpl=cpl)
 
-    # Ход ИИ
+    # Засекаем реальное время раздумий ИИ для шахматных часов
+    ai_start = time.monotonic()
     ai_move, ai_cheated = _make_ai_move(s)
+    ai_spent = time.monotonic() - ai_start
+
+    if s.time_control != "none":
+        if s.player_color == "white":
+            s.black_time = max(0.5, s.black_time - ai_spent) + s.increment
+        else:
+            s.white_time = max(0.5, s.white_time - ai_spent) + s.increment
+
     if ai_move:
         if not ai_cheated:
             s.board.push(ai_move)
         s.custom_history.append(ai_move)
         s.custom_fens.append(s.board.fen())
 
-        # Проверка: не съел ли ИИ короля игрока своим читом
         king_check = _check_missing_king_response(s, classification, cpl)
         if king_check:
             return king_check
@@ -287,6 +372,8 @@ def make_move():
         "classification": classification,
         "cpl": round(cpl, 1),
         "eval": s.last_eval,
+        "white_time": round(s.white_time, 1),
+        "black_time": round(s.black_time, 1),
     })
 
 
@@ -303,11 +390,10 @@ def _make_ai_move(s: GameSession) -> tuple[chess.Move | None, bool]:
     ai_color_ru = "чёрными" if s.player_color == "white" else "белыми"
     ai_chess_color = chess.BLACK if s.player_color == "white" else chess.WHITE
 
-    # Читерская ветка
     if s.current_role == "cheater" and random.random() < 0.7:
         raw = ollama_svc.get_move(
             s.board.fen(), legal_list, ai_color_ru,
-            temperature=1.0, cheat_mode=True
+            temperature=1.0, cheat_mode=True, model=s.ollama_model
         )
         if raw and len(raw) >= 4:
             try:
@@ -322,9 +408,8 @@ def _make_ai_move(s: GameSession) -> tuple[chess.Move | None, bool]:
     if not legal_list:
         return None, False
 
-    # Легальный ход через LLM
     for _ in range(3):
-        raw = ollama_svc.get_move(s.board.fen(), legal_list, ai_color_ru)
+        raw = ollama_svc.get_move(s.board.fen(), legal_list, ai_color_ru, model=s.ollama_model)
         if raw:
             try:
                 m = chess.Move.from_uci(raw)
@@ -353,6 +438,8 @@ def _game_over_response(s: GameSession, classification: str = "Мат", cpl: flo
         "classification": classification,
         "cpl": round(cpl, 1),
         "eval": s.last_eval,
+        "white_time": round(s.white_time, 1),
+        "black_time": round(s.black_time, 1),
     })
 
 
@@ -360,19 +447,52 @@ def _generate_review(s: GameSession, result_text: str) -> str:
     history_rows = get_san_history(s.custom_history, s.initial_fen)
     history_san = _history_to_plain_text(history_rows)
     prompts = get_prompts(s.ai_name, s.player_name)
+
+    ai_color = "чёрными" if s.player_color == "white" else "белыми"
+    player_color_ru = "белыми" if s.player_color == "white" else "чёрными"
+
+    # Явно определяем победителя, чтобы LLM не галлюцинировала и не приписывала чужую победу себе
+    if "белых" in result_text.lower():
+        outcome_fact = (
+            f"ПОБЕДИЛ {s.player_name} (белые). ТЫ ({s.ai_name}, чёрные) ПРОИГРАЛ!"
+            if s.player_color == "white"
+            else f"ПОБЕДИЛ ТЫ ({s.ai_name}, белые). Соперник {s.player_name} (чёрные) ПРОИГРАЛ!"
+        )
+    elif "чёрных" in result_text.lower():
+        outcome_fact = (
+            f"ПОБЕДИЛ {s.player_name} (чёрные). ТЫ ({s.ai_name}, белые) ПРОИГРАЛ!"
+            if s.player_color == "black"
+            else f"ПОБЕДИЛ ТЫ ({s.ai_name}, чёрные). Соперник {s.player_name} (белые) ПРОИГРАЛ!"
+        )
+    else:
+        outcome_fact = f"Партия завершилась вничью ({result_text})."
+
     system = (
         f"{prompts.get(s.current_role, prompts['aggressive'])}\n"
-        f"Партия завершилась. Твой соперник {s.player_name} играл {'белыми' if s.player_color == 'white' else 'чёрными'} и результат партии: {result_text}. "
-        "Напиши развернутый обзор партии в своем стиле. 1–2 абзаца."
+        f"ФАКТЫ О ПАРТИИ (СТРОГО СОБЛЮДАЙ ИХ, НЕ ПУТАЙ СТОРОНЫ):\n"
+        f"- Ты ({s.ai_name}) играл {ai_color}.\n"
+        f"- Твой соперник ({s.player_name}) играл {player_color_ru}.\n"
+        f"- В записи ходов первый ход в паре сделали белые, второй — чёрные.\n"
+        f"- ИТОГ: {outcome_fact}\n"
+        "Напиши развернутый обзор партии в своем характере (1–2 абзаца) на русском языке, строго исходя из этого итога."
     )
-    return ollama_svc.chat(system, f"История ходов:\n{history_san}\nТвой вердикт:")
+    return ollama_svc.chat(
+        system,
+        f"История ходов:\n{history_san}\nТвой вердикт (помни: {outcome_fact}):",
+        model=s.ollama_model,
+    )
 
 
 @bp.post("/undo")
 def undo():
     s = get_session()
+    player_chess_color = chess.WHITE if s.player_color == "white" else chess.BLACK
+    if s.board.turn != player_chess_color:
+        return jsonify({"error": "Дождись завершения хода ИИ!"}), 400
+
     if len(s.custom_history) < 2:
         return jsonify({"error": "Нечего отменять"}), 400
+
 
     s.pop_last_move()
     s.pop_last_move()
@@ -423,7 +543,9 @@ def chat():
         f"Соперник {s.player_name} играет {'белыми' if s.player_color == 'white' else 'чёрными'}. "
         f"FEN: {s.board.fen()}"
     )
-    reply = ollama_svc.chat(system, f"({context}) {s.player_name}: {msg}", history=s.chat_history)
+    reply = ollama_svc.chat(
+        system, f"({context}) {s.player_name}: {msg}", history=s.chat_history, model=s.ollama_model
+    )
     s.chat_history.append({"role": "user", "content": msg})
     s.chat_history.append({"role": "assistant", "content": reply})
     return jsonify({"response": reply})
@@ -449,6 +571,8 @@ def reset():
         "status": "success",
         "fen": s.board.fen(),
         "eval": s.last_eval,
+        "white_time": round(s.white_time, 1),
+        "black_time": round(s.black_time, 1),
         "highlight": _last_move_highlight(s.board),
         "history": get_san_history(s.custom_history, s.initial_fen),
     })
@@ -500,7 +624,6 @@ def load_game(game_id):
     s.player_name = saved.player_name
     s.ai_name = saved.ai_name
 
-    # Определяем цвет игрока из тега [White "..."] в PGN
     if f'[White "{saved.ai_name}"]' in saved.pgn and f'[White "{saved.player_name}"]' not in saved.pgn:
         s.player_color = "black"
     else:
@@ -569,7 +692,6 @@ def set_custom_position():
     if new_eval is not None:
         s.last_eval = new_eval
 
-    # Если игрок играет за белых, а в кастомной позиции очередь хода чёрных (или наоборот) — ИИ делает первый ход
     player_chess_color = chess.WHITE if s.player_color == "white" else chess.BLACK
     if s.board.turn != player_chess_color and not s.board.is_game_over():
         ai_move, ai_cheated = _make_ai_move(s)
@@ -586,6 +708,8 @@ def set_custom_position():
         "status": "success",
         "fen": s.board.fen(),
         "eval": s.last_eval,
+        "white_time": round(s.white_time, 1),
+        "black_time": round(s.black_time, 1),
         "highlight": _last_move_highlight(s.board),
         "history": get_san_history(s.custom_history, s.initial_fen),
     })

@@ -62,6 +62,20 @@
             text-shadow: 0 0 4px rgba(255,255,255,0.5); pointer-events: none;
         }
 
+                /* ===== ШАХМАТНЫЕ ЧАСЫ ===== */
+        .player-bar {
+            display: flex; justify-content: space-between; align-items: center;
+            margin: 0.35rem 0; gap: 0.5rem;
+        }
+        .clock-badge {
+            display: none; font-family: monospace; font-size: 0.95rem; font-weight: bold;
+            background: #0f172a; color: #94a3b8; border: 1px solid #334155;
+            padding: 0.2rem 0.6rem; border-radius: 6px; min-width: 58px; text-align: center;
+        }
+        .clock-badge.visible { display: inline-block; }
+        .clock-badge.active { background: #1e3a8a; color: #f8fafc; border-color: #3b82f6; }
+        .clock-badge.low-time { background: #7f1d1d; color: #fecaca; border-color: #ef4444; }
+
         .board-labels { margin-top: 0.5rem; font-size: 0.75rem; color: #94a3b8; display: flex; justify-content: space-between; align-items: center; }
         .game-status-banner { display: none; background-color: #16a34a; color: white; text-align: center; padding: 0.5rem; border-radius: 6px; margin-bottom: 1rem; font-weight: bold; font-size: 0.9rem; }
         .history-container {
@@ -220,11 +234,17 @@
                 <div id="eval-text" class="eval-text">0.0</div>
             </div>
 
-            <div id="white-captured" style="min-height: 24px; font-size: 1.25rem; color: #f1f5f9; margin-bottom: 0.5rem; letter-spacing: 2px;"></div>
+            <div class="player-bar">
+                <div id="white-captured" style="min-height: 24px; font-size: 1.25rem; color: #f1f5f9; letter-spacing: 2px;"></div>
+                <div id="top-clock" class="clock-badge">00:00</div>
+            </div>
 
             <div id="my-board"></div>
 
-            <div id="black-captured" style="min-height: 24px; font-size: 1.25rem; color: #94a3b8; margin-top: 0.5rem; letter-spacing: 2px;"></div>
+            <div class="player-bar">
+                <div id="black-captured" style="min-height: 24px; font-size: 1.25rem; color: #94a3b8; letter-spacing: 2px;"></div>
+                <div id="bottom-clock" class="clock-badge">00:00</div>
+            </div>
 
             <!-- ПАНЕЛЬ РЕДАКТОРА ПОЗИЦИЙ -->
             <div id="editor-controls" class="editor-panel">
@@ -329,6 +349,27 @@
                     <option value="ayanokoji">Аянокоджи ♟️💀</option>
                 </select>
             </div>
+
+            <div class="settings-row">
+                <label>Модель Ollama:</label>
+                <select id="model-select" style="max-width: 165px;">
+                    {% for m in models %}
+                        <option value="{{ m }}">{{ m }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div class="settings-row">
+                <label>Контроль времени:</label>
+                <select id="time-control-select">
+                    <option value="none">Без таймера ♾️</option>
+                    <option value="1+0">Пуля (1+0) ⚡</option>
+                    <option value="3+2">Блиц (3+2) 🔥</option>
+                    <option value="5+0">Блиц (5+0) ⏱️</option>
+                    <option value="10+0">Рапид (10+0) 🕰️</option>
+                </select>
+            </div>
+
 
             <div class="settings-row">
                 <label style="color: #ef4444; font-weight: bold;">⚡ Режим Бога (Читерство):</label>
@@ -1262,7 +1303,156 @@
         renderHistory(INITIAL_STATE.history);
         if (INITIAL_STATE.captured) updateCapturedPieces(INITIAL_STATE.captured);
         if (INITIAL_STATE.highlight) updateHighlight(INITIAL_STATE.highlight, false);
-    });
+            // ---------- МОДЕЛЬ OLLAMA И ШАХМАТНЫЕ ЧАСЫ ----------
+        let timeControl = INITIAL_STATE.time_control || 'none';
+        let whiteTime = Number(INITIAL_STATE.white_time || 0);
+        let blackTime = Number(INITIAL_STATE.black_time || 0);
+        let clockTimer = null;
+
+        function formatClock(sec) {
+            const s = Math.max(0, Math.ceil(sec));
+            const mins = Math.floor(s / 60);
+            const rem = s % 60;
+            return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+        }
+
+        function isPlayerTurn() {
+            if (!currentFen || currentFen === 'start') {
+                return userColor === 'white';
+            }
+            const parts = currentFen.split(' ');
+            const activeColor = parts[1] === 'b' ? 'black' : 'white';
+            return activeColor === userColor;
+        }
+
+        function renderClocks() {
+            const topEl = document.getElementById('top-clock');
+            const bottomEl = document.getElementById('bottom-clock');
+            if (!topEl || !bottomEl) return;
+
+            if (timeControl === 'none') {
+                topEl.classList.remove('visible', 'active', 'low-time');
+                bottomEl.classList.remove('visible', 'active', 'low-time');
+                return;
+            }
+
+            topEl.classList.add('visible');
+            bottomEl.classList.add('visible');
+
+            const topTime = userColor === 'white' ? blackTime : whiteTime;
+            const bottomTime = userColor === 'white' ? whiteTime : blackTime;
+
+            topEl.textContent = formatClock(topTime);
+            bottomEl.textContent = formatClock(bottomTime);
+
+            topEl.classList.toggle('low-time', topTime <= 15);
+            bottomEl.classList.toggle('low-time', bottomTime <= 15);
+
+            const playerTurn = isPlayerTurn();
+            topEl.classList.toggle('active', !isGameOver && !isEditorMode && (!playerTurn || isWaiting));
+            bottomEl.classList.toggle('active', !isGameOver && !isEditorMode && playerTurn && !isWaiting);
+        }
+
+        function stopClockInterval() {
+            if (clockTimer) {
+                clearInterval(clockTimer);
+                clockTimer = null;
+            }
+        }
+
+        function startClockInterval() {
+            stopClockInterval();
+            renderClocks();
+            if (timeControl === 'none' || isGameOver) return;
+
+            clockTimer = setInterval(() => {
+                if (isGameOver || isEditorMode) return;
+
+                if (!isPlayerTurn() || isWaiting) {
+                    if (userColor === 'white') blackTime = Math.max(0.5, blackTime - 0.5);
+                    else whiteTime = Math.max(0.5, whiteTime - 0.5);
+                } else {
+                    if (userColor === 'white') whiteTime = Math.max(0, whiteTime - 0.5);
+                    else blackTime = Math.max(0, blackTime - 0.5);
+                    const playerRem = userColor === 'white' ? whiteTime : blackTime;
+                    if (playerRem <= 0) {
+                        stopClockInterval();
+                        isGameOver = true;
+                        $.ajax({
+                            url: '/timeout',
+                            type: 'POST',
+                            contentType: 'application/json',
+                            data: JSON.stringify({ loser: userColor }),
+                            success: function (data) {
+                                handleGameOver(data.result);
+                                if (data.review) {
+                                    $('#ai-review-card').slideDown(500);
+                                    typeWriterEffect('ai-review-text', data.review, 20);
+                                }
+                            }
+                        });
+                    }
+                }
+                renderClocks();
+            }, 500);
+        }
+
+        // Перехватываем отправку хода, чтобы передать оставшееся время игрока на сервер
+        $.ajaxPrefilter(function (options) {
+            if (options.url === '/move' && options.type === 'POST' && options.data) {
+                try {
+                    const payload = JSON.parse(options.data);
+                    payload.player_time = userColor === 'white' ? whiteTime : blackTime;
+                    options.data = JSON.stringify(payload);
+                } catch (e) {}
+            }
+        });
+
+        $(document).ajaxSuccess(function (event, xhr, settings) {
+            const data = xhr.responseJSON;
+            if (!data) return;
+            if (typeof data.white_time === 'number') whiteTime = data.white_time;
+            if (typeof data.black_time === 'number') blackTime = data.black_time;
+            if (settings.url === '/reset' || settings.url === '/set_custom_position') {
+                startClockInterval();
+            } else {
+                renderClocks();
+            }
+        });
+
+        $('#model-select').val(INITIAL_STATE.ollama_model || '');
+        $('#model-select').change(function () {
+            const selectedModel = this.value;
+            $.ajax({
+                url: '/set_model',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({ model: selectedModel }),
+                success: function () {
+                    appendMessage('Система', `🤖 Модель переключена на: <b>${selectedModel}</b>`, true);
+                }
+            });
+        });
+
+        $('#time-control-select').val(timeControl);
+        $('#time-control-select').change(function () {
+            const preset = this.value;
+            $.ajax({
+                url: '/set_time_control',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({ time_control: preset }),
+                success: function (data) {
+                    timeControl = data.time_control;
+                    whiteTime = data.white_time;
+                    blackTime = data.black_time;
+                    $('#reset-btn').click();
+                }
+            });
+        });
+
+        startClockInterval();
+});
     </script>
 </body>
 </html>
