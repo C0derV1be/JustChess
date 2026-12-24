@@ -94,7 +94,7 @@ python run.py
 
 ## 🎨 Графика и сторонние библиотеки
 
-* Наборы шахматных фигур взяты из open-source проекта **Lichess** (`https://github.com / lichess-org / lila`).
+* Наборы шахматных фигур взяты из open-source проекта **Lichess** (`https://github.com/lichess-org/lila`).
 * Интерактивная шахматная доска построена на **chessboard.js** (`https://chessboardjs.com`).
 * Шахматная логика и UCI-протокол реализованы с помощью **python-chess**.
 
