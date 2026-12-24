@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Flask / SQLite
+instance/
+*.db
+*.sqlite3
+
+# Бинарники движков (каждый качает под свою ОС)
+bin/*
+!bin/.gitkeep
+
+# Секреты и IDE
+.env
+.vscode/
+.idea/
+.DS_Store

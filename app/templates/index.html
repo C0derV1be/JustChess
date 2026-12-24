@@ -1,0 +1,1268 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Шахматы с ИИ</title>
+    <!-- Локальные стили и скрипты -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/chessboard-1.0.0.min.css') }}">
+    <script src="{{ url_for('static', filename='vendor/purify.min.js') }}"></script>
+    <script src="{{ url_for('static', filename='vendor/jquery.min.js') }}"></script>
+    <script src="{{ url_for('static', filename='vendor/chessboard-1.0.0.min.js') }}"></script>
+    <style>
+        /* ===== БАЗОВЫЕ СТИЛИ ===== */
+        body {
+            margin: 0; padding: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: #0f172a; color: #f1f5f9;
+            min-height: 100vh; display: flex; flex-direction: column;
+            position: relative; overflow-x: hidden;
+        }
+        header {
+            background-color: #1e293b; padding: 1rem 2rem;
+            display: flex; justify-content: space-between; align-items: center;
+            border-bottom: 1px solid #334155; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1);
+            flex-wrap: wrap; gap: 1rem;
+        }
+        header h1 { margin: 0; font-size: 1.25rem; font-weight: 700; }
+        .header-controls { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+        .btn {
+            background-color: #2563eb; color: white; border: none; padding: 0.4rem 1rem;
+            font-size: 0.875rem; font-weight: 500; border-radius: 4px; cursor: pointer; transition: background-color 0.2s;
+        }
+        .btn:hover { background-color: #3b82f6; }
+        .btn-danger { background-color: #dc2626; }
+        .btn-danger:hover { background-color: #ef4444; }
+        .btn-secondary { background-color: #4b5563; }
+        .btn-secondary:hover { background-color: #6b7280; }
+
+        main {
+            flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+            padding: 2rem; transition: padding-right 0.3s ease-in-out;
+        }
+        .board-container {
+            background-color: #1e293b; padding: 1.25rem; border-radius: 12px;
+            border: 1px solid #334155; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.3);
+            width: 100%; max-width: 500px; position: relative;
+        }
+
+        /* ===== EVAL BAR ===== */
+        .eval-bar-container {
+            margin-bottom: 1rem; background: #111827; border-radius: 6px;
+            overflow: hidden; height: 24px; position: relative; border: 1px solid #334155;
+        }
+        .eval-bar {
+            height: 100%; width: 50%; background: linear-gradient(90deg, #94a3b8 0%, #f1f5f9 100%);
+            transition: width 0.3s ease;
+        }
+        .eval-text {
+            position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 0.75rem; font-weight: bold; color: #0f172a;
+            text-shadow: 0 0 4px rgba(255,255,255,0.5); pointer-events: none;
+        }
+
+        .board-labels { margin-top: 0.5rem; font-size: 0.75rem; color: #94a3b8; display: flex; justify-content: space-between; align-items: center; }
+        .game-status-banner { display: none; background-color: #16a34a; color: white; text-align: center; padding: 0.5rem; border-radius: 6px; margin-bottom: 1rem; font-weight: bold; font-size: 0.9rem; }
+        .history-container {
+            margin-top: 1rem; background-color: #111827; border: 1px solid #334155;
+            border-radius: 6px; padding: 0.75rem; font-size: 0.85rem; max-height: 110px; overflow-y: auto; color: #cbd5e1;
+        }
+        .history-title { font-size: 0.75rem; color: #64748b; text-transform: uppercase; font-weight: bold; margin-bottom: 0.4rem; }
+        .history-row { line-height: 1.45; }
+        .cheat-move-tag { color: #f87171; font-weight: bold; }
+
+        /* ===== СВОРАЧИВАЕМЫЙ АНАЛИЗ ПАРТИИ ===== */
+        #ai-review-body.collapsed { display: none; }
+        #toggle-review-btn { transition: transform 0.2s ease; }
+        #toggle-review-btn.collapsed { transform: rotate(180deg); }
+
+        /* ===== ПОДСВЕТКИ ===== */
+        .highlight-square { box-shadow: inset 0 0 3px 3px rgba(254, 240, 138, 0.7); background-color: rgba(254, 240, 138, 0.3) !important; }
+        .hint-square { box-shadow: inset 0 0 3px 3px rgba(59, 130, 246, 0.8); background-color: rgba(59, 130, 246, 0.4) !important; }
+        .legal-move-dot {
+            position: absolute; width: 30%; height: 30%; border-radius: 50%;
+            background: rgba(34, 197, 94, 0.6); pointer-events: none;
+            transform: translate(-50%, -50%); top: 50%; left: 50%;
+        }
+
+        /* ===== РЕДАКТОР И ТОП-3 АНАЛИЗ ===== */
+        .editor-panel {
+            display: none; margin-top: 0.75rem; padding: 0.75rem;
+            background: #111827; border: 1px solid #7c3aed; border-radius: 6px;
+            flex-direction: column; gap: 0.6rem;
+        }
+        .editor-panel.active { display: flex; }
+        .editor-buttons-row {
+            display: flex; gap: 0.4rem; flex-wrap: wrap; justify-content: center; align-items: center;
+        }
+        .editor-fen-row {
+            display: flex; gap: 0.4rem; align-items: center; width: 100%;
+        }
+        .editor-fen-input {
+            flex: 1; background: #0f172a; color: #e2e8f0; border: 1px solid #475569;
+            padding: 0.4rem 0.6rem; border-radius: 4px; font-size: 0.75rem;
+            font-family: monospace; outline: none; min-width: 0;
+        }
+        .editor-fen-input:focus { border-color: #7c3aed; }
+        .editor-select {
+            background: #1e293b; color: #f1f5f9; border: 1px solid #475569;
+            padding: 0.35rem 0.5rem; border-radius: 4px; font-size: 0.8rem;
+        }
+        .top-lines-box {
+            display: none; margin-top: 0.75rem; padding: 0.75rem;
+            background: #111827; border: 1px solid #0d9488; border-radius: 6px;
+            font-size: 0.85rem; color: #e2e8f0;
+        }
+        .top-line-item {
+            padding: 0.35rem 0.5rem; border-radius: 4px; margin-bottom: 0.3rem;
+            background: #1e293b; display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;
+            cursor: pointer; transition: background-color 0.15s;
+        }
+        .top-line-item:hover { background: #334155; }
+        .top-line-item:last-child { margin-bottom: 0; }
+        .top-line-eval {
+            font-weight: bold; color: #34d399; white-space: nowrap; font-family: monospace;
+        }
+
+        /* ===== БОКОВАЯ ПАНЕЛЬ ЧАТА ===== */
+        .sidebar {
+            position: fixed; top: 0; right: 0; height: 100%; width: 360px;
+            background-color: #1e293b; border-left: 1px solid #334155;
+            box-shadow: -10px 0 25px -5px rgba(0,0,0,0.5); transform: translateX(100%);
+            transition: transform 0.3s ease-in-out; z-index: 20; display: flex; flex-direction: column; box-sizing: border-box;
+        }
+        .sidebar.open { transform: translateX(0); }
+        .sidebar-header {
+            padding: 1rem; background-color: #111827; border-bottom: 1px solid #334155;
+            display: flex; justify-content: space-between; align-items: center; font-weight: 600; color: #cbd5e1;
+        }
+        .close-btn { background: none; border: none; color: #94a3b8; font-size: 1.5rem; cursor: pointer; padding: 0 0.5rem; }
+        .close-btn:hover { color: white; }
+        .chat-box { flex: 1; padding: 1rem; overflow-y: auto; display: flex; flex-direction: column; gap: 1rem; font-size: 0.875rem; }
+        .message-wrapper { display: flex; flex-direction: column; }
+        .message-wrapper.user { align-items: flex-end; }
+        .message-wrapper.ai { align-items: flex-start; }
+        .message-author { font-size: 0.75rem; color: #64748b; margin-bottom: 0.25rem; }
+        .message-text { padding: 0.75rem; border-radius: 8px; max-width: 85%; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .user .message-text { background-color: #2563eb; color: white; }
+        .ai .message-text { background-color: #334155; color: #f1f5f9; }
+        .system-welcome { background-color: rgba(51, 65, 85, 0.5); border: 1px solid #334155; color: #cbd5e1; padding: 0.75rem; border-radius: 8px; }
+        .chat-footer { padding: 1rem; background-color: #111827; border-top: 1px solid #334155; display: flex; gap: 0.5rem; }
+        .chat-input { flex: 1; background-color: #334155; color: white; border: 1px solid #475569; border-radius: 4px; padding: 0.5rem 0.75rem; font-size: 0.875rem; outline: none; }
+        footer { padding: 0.75rem; text-align: center; font-size: 0.75rem; color: #475569; background-color: #020617; border-top: 1px solid #1e293b; }
+
+        /* ===== МОДАЛЬНЫЕ ОКНА (НАСТРОЙКИ И ЗАГРУЗКА) ===== */
+        .modal-overlay {
+            display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.65); z-index: 30; justify-content: center; align-items: center;
+        }
+        .modal-overlay.open { display: flex; }
+        .modal-panel {
+            background: #1e293b; border: 1px solid #334155; border-radius: 12px;
+            padding: 1.5rem; width: 90%; max-width: 420px; color: #f1f5f9;
+            box-shadow: 0 20px 25px -5px rgba(0,0,0,0.5); max-height: 85vh; overflow-y: auto;
+        }
+        .modal-panel h3 { margin-top: 0; }
+        .settings-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; }
+        .settings-row label { font-size: 0.9rem; }
+        .settings-row input[type="checkbox"] { width: 18px; height: 18px; accent-color: #2563eb; cursor: pointer; }
+        .settings-row input[type="range"] { width: 120px; accent-color: #2563eb; }
+        .settings-row input[type="text"] { width: 120px; background: #0f172a; color: #f1f5f9; border: 1px solid #475569; padding: 0.3rem; border-radius: 4px; }
+
+        .saved-game-item {
+            display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;
+            padding: 0.65rem 0.75rem; background: #0f172a; border: 1px solid #334155;
+            border-radius: 6px; margin-bottom: 0.5rem; font-size: 0.85rem;
+        }
+        .saved-game-meta { display: flex; flex-direction: column; gap: 0.2rem; }
+        .saved-game-sub { font-size: 0.75rem; color: #94a3b8; }
+
+        /* ===== АДАПТИВНОСТЬ ===== */
+        @media (max-width: 600px) {
+            header { padding: 0.75rem 1rem; }
+            .header-controls { width: 100%; justify-content: space-between; }
+            main { padding: 1rem; }
+            .board-container { padding: 0.75rem; }
+            .board-labels { flex-wrap: wrap; }
+            .board-labels .btn { flex: 1 1 45%; font-size: 0.7rem; padding: 0.3rem 0.2rem; }
+            .sidebar { width: 100%; }
+            .eval-bar-container { height: 18px; }
+        }
+        @media (min-width: 1024px) {
+            body.sidebar-opened main { padding-right: 380px; }
+        }
+        .board-busy { pointer-events: none; opacity: 0.7; }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    </style>
+</head>
+<body>
+
+    <header>
+        <h1>👑 Шахматная Арена ИИ</h1>
+        <div class="header-controls">
+            <button id="editor-toggle-btn" class="btn" style="background-color:#7c3aed;">🛠️ Редактор</button>
+            <button id="toggle-chat-btn" class="btn">💬 Чат</button>
+            <button id="settings-btn" class="btn btn-secondary">⚙️ Настройки</button>
+            <button id="export-pgn-btn" class="btn" style="background-color:#0d9488;">📥 PGN</button>
+            <button id="save-btn" class="btn" style="background-color:#eab308;">💾 Сохранить</button>
+            <button id="load-btn" class="btn btn-secondary">📂 Загрузить</button>
+        </div>
+    </header>
+
+    <main id="main-content">
+        <div id="status-banner" class="game-status-banner"></div>
+
+        <div class="board-container">
+            <!-- EVAL BAR -->
+            <div class="eval-bar-container">
+                <div id="eval-bar" class="eval-bar" style="width:50%"></div>
+                <div id="eval-text" class="eval-text">0.0</div>
+            </div>
+
+            <div id="white-captured" style="min-height: 24px; font-size: 1.25rem; color: #f1f5f9; margin-bottom: 0.5rem; letter-spacing: 2px;"></div>
+
+            <div id="my-board"></div>
+
+            <div id="black-captured" style="min-height: 24px; font-size: 1.25rem; color: #94a3b8; margin-top: 0.5rem; letter-spacing: 2px;"></div>
+
+            <!-- ПАНЕЛЬ РЕДАКТОРА ПОЗИЦИЙ -->
+            <div id="editor-controls" class="editor-panel">
+                <div class="editor-buttons-row">
+                    <select id="editor-turn" class="editor-select">
+                        <option value="w">Ход белых ⚪</option>
+                        <option value="b">Ход чёрных ⚫</option>
+                    </select>
+                    <button id="editor-clear-btn" class="btn btn-secondary" style="font-size:0.8rem; padding:0.35rem 0.6rem;">🧹 Очистить</button>
+                    <button id="editor-start-btn" class="btn btn-secondary" style="font-size:0.8rem; padding:0.35rem 0.6rem;">♟️ Начальная</button>
+                    <button id="editor-analyze-btn" class="btn" style="background-color:#0d9488; font-size:0.8rem; padding:0.35rem 0.6rem;">🔍 Топ-3 хода</button>
+                    <button id="editor-play-btn" class="btn" style="background-color:#16a34a; font-size:0.8rem; padding:0.35rem 0.6rem;">▶️ Играть отсюда</button>
+                </div>
+                <div class="editor-fen-row">
+                    <input type="text" id="editor-fen-input" class="editor-fen-input" placeholder="Вставьте FEN-строку и нажмите Enter...">
+                    <button id="editor-copy-fen-btn" class="btn btn-secondary" style="font-size:0.75rem; padding:0.4rem 0.6rem; white-space:nowrap;" title="Скопировать FEN">📋 Копировать</button>
+                </div>
+            </div>
+
+            <div id="game-controls" class="board-labels" style="margin-top: 1rem; display: flex; justify-content: space-between; gap: 0.4rem;">
+                <button id="undo-btn" class="btn" style="background-color: #475569; font-size: 0.8rem; padding: 0.3rem 0.5rem;">↩️ Назад</button>
+                <button id="hint-btn" class="btn" style="background-color: #0d9488; font-size: 0.8rem; padding: 0.3rem 0.5rem;">🧘‍♂️ Совет</button>
+                <button id="top3-btn" class="btn" style="background-color: #0284c7; font-size: 0.8rem; padding: 0.3rem 0.5rem;">🔍 Топ-3</button>
+                <button id="reset-btn" class="btn btn-danger" style="font-size: 0.8rem; padding: 0.3rem 0.5rem;">Заново 🔄</button>
+            </div>
+
+            <!-- БЛОК ТОП-3 ВАРИАНТОВ STOCKFISH -->
+            <div id="top-lines-card" class="top-lines-box">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.4rem;">
+                    <span style="font-size:0.75rem; font-weight:bold; color:#2dd4bf; text-transform:uppercase;">🔍 Варианты Stockfish (нажми для подсветки)</span>
+                    <button id="close-top-lines-btn" style="background:none; border:none; color:#94a3b8; cursor:pointer; font-size:1rem;">&times;</button>
+                </div>
+                <div id="top-lines-list"></div>
+            </div>
+
+            <div style="margin-top: 0.75rem; font-size: 0.75rem; color: #94a3b8; text-align: center;">
+                Ты (<span class="p-name">{{ player_name }}</span>): <span id="your-color-text">Белые ⚪</span>
+            </div>
+
+            <div class="history-container" style="margin-top: 1rem;">
+                <div class="history-title">История ходов:</div>
+                <div id="game-history-list" style="color: #94a3b8;">Партия еще не началась...</div>
+            </div>
+
+            <!-- Блок анализа партии -->
+            <div id="ai-review-card" class="ai-review-container" style="display: none; margin-top: 1rem; background: #111827; border: 1px solid #334155; border-radius: 6px; padding: 0.75rem;">
+                <div class="ai-review-header" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+                    <span style="font-weight:bold; color:#94a3b8;">🤖📜 Анализ партии</span>
+                    <button id="toggle-review-btn" style="background:none; border:none; color:#94a3b8; cursor:pointer;">▲</button>
+                </div>
+                <div id="ai-review-body">
+                    <div id="ai-review-text" style="font-size:0.9rem; line-height:1.5; white-space:pre-line;"></div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- ЧАТ -->
+    <div id="chat-sidebar" class="sidebar">
+        <div class="sidebar-header">
+            <span id="chat-header-title">💬 Чат с {{ ai_name }}</span>
+            <button id="close-chat-btn" class="close-btn">&times;</button>
+        </div>
+        <div id="chat-box" class="chat-box">
+            <div class="system-welcome">Привет! Я готов к игре. Ходи или пиши сюда!</div>
+        </div>
+        <div class="chat-footer">
+            <input type="text" id="chat-input" placeholder="Напиши что-нибудь ИИ..." class="chat-input">
+            <button id="send-btn" class="btn">Отправить</button>
+        </div>
+    </div>
+
+    <!-- НАСТРОЙКИ -->
+    <div id="settings-overlay" class="modal-overlay">
+        <div class="modal-panel">
+            <h3>⚙️ Настройки</h3>
+
+            <div class="settings-row">
+                <label>Ваше имя:</label>
+                <input type="text" id="player-name-input" value="{{ player_name }}">
+            </div>
+            <div class="settings-row">
+                <label>Имя ИИ:</label>
+                <input type="text" id="ai-name-input" value="{{ ai_name }}">
+            </div>
+
+            <div class="settings-row">
+                <label>Цвет:</label>
+                <select id="color-select">
+                    <option value="white">Белые ⚪</option>
+                    <option value="black">Чёрные ⚫</option>
+                </select>
+            </div>
+            <div class="settings-row">
+                <label>Роль ИИ:</label>
+                <select id="role-select">
+                    <option value="aggressive">Дерзкий 😡</option>
+                    <option value="trainer">Тренер 🧠</option>
+                    <option value="peaceful">Мирный ☕</option>
+                    <option value="gambler">Аферист 🎲</option>
+                    <option value="cheater">Читер 🦊</option>
+                    <option value="ayanokoji">Аянокоджи ♟️💀</option>
+                </select>
+            </div>
+
+            <div class="settings-row">
+                <label style="color: #ef4444; font-weight: bold;">⚡ Режим Бога (Читерство):</label>
+                <input type="checkbox" id="player-cheat-toggle">
+            </div>
+
+            <div class="settings-row">
+                <label>Сложность Stockfish:</label>
+                <input type="range" id="difficulty-range" min="1" max="20" value="20">
+                <span id="difficulty-val">20</span>
+            </div>
+
+            <div class="settings-row">
+                <label>Тема фигур:</label>
+                <select id="piece-theme-select">
+                    {% for theme in themes %}
+                        <option value="{{ theme.name }}" data-ext="{{ theme.ext }}">
+                            {{ theme.name | capitalize }} ({{ theme.ext | upper }})
+                        </option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div class="settings-row">
+                <label>Показывать координаты:</label>
+                <input type="checkbox" id="show-notation" checked>
+            </div>
+            <div class="settings-row">
+                <label>Анимация ходов:</label>
+                <input type="checkbox" id="animation-enabled" checked>
+            </div>
+            <div class="settings-row">
+                <label>Подсветка легальных ходов:</label>
+                <input type="checkbox" id="legal-moves-hint" checked>
+            </div>
+
+            <div class="settings-row">
+                <label>Звуки ходов:</label>
+                <input type="checkbox" id="sounds-enabled" checked>
+            </div>
+
+            <button id="settings-close-btn" class="btn" style="width:100%; margin-top:1rem;">Готово</button>
+        </div>
+    </div>
+
+    <!-- МОДАЛКА ЗАГРУЗКИ ПАРТИЙ -->
+    <div id="load-overlay" class="modal-overlay">
+        <div class="modal-panel">
+            <h3>📂 Сохраненные партии</h3>
+            <div id="saved-games-list"></div>
+            <button id="load-close-btn" class="btn btn-secondary" style="width:100%; margin-top:0.75rem;">Закрыть</button>
+        </div>
+    </div>
+
+    <footer>шахматы =)</footer>
+
+    <script>
+    $(document).ready(function () {
+        const INITIAL_STATE = {{ initial_state | tojson }};
+
+        let board = null;
+        let isGameOver = Boolean(INITIAL_STATE.game_over);
+        let isWaiting = false;
+        let isEditorMode = false;
+        let pName = {{ player_name | tojson }};
+        let aName = {{ ai_name | tojson }};
+        let userColor = INITIAL_STATE.player_color || "white";
+        let typeWriterTimer = null;
+        let legalMovesHintEnabled = true;
+        let showNotationEnabled = true;
+        let animationEnabled = true;
+        let currentTheme = "{{ themes[0].name if themes else 'wikipedia' }}";
+        let currentThemeExt = "{{ themes[0].ext if themes else 'png' }}";
+        let currentFen = INITIAL_STATE.fen || 'start';
+        let soundsEnabled = true;
+        window.lastCaptured = 0;
+
+        // --- Web Audio API для звуков ---
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        const audioCtx = new AudioContext();
+
+        function playSound(type) {
+            if (!soundsEnabled) return;
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            const now = audioCtx.currentTime;
+
+            if (type === 'move') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(600, now);
+                gain.gain.setValueAtTime(0.1, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                osc.start(now); osc.stop(now + 0.1);
+            } else if (type === 'capture') {
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(300, now);
+                gain.gain.setValueAtTime(0.15, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+                osc.start(now); osc.stop(now + 0.15);
+            } else if (type === 'gameover') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(200, now);
+                osc.frequency.exponentialRampToValueAtTime(50, now + 0.5);
+                gain.gain.setValueAtTime(0.2, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.5);
+                osc.start(now); osc.stop(now + 0.5);
+            }
+        }
+
+        // ---------- УТИЛИТЫ ----------
+        function setSafeHtml(el, html) {
+            el.innerHTML = DOMPurify.sanitize(html, { ALLOWED_TAGS: ['b', 'i', 'em', 'strong', 'br', 'span'] });
+        }
+
+        function renderHistory(rows, fallbackText = 'Партия еще не началась...') {
+            const histEl = document.getElementById('game-history-list');
+            histEl.innerHTML = '';
+
+            if (!Array.isArray(rows) || rows.length === 0) {
+                histEl.textContent = fallbackText;
+                return;
+            }
+
+            rows.forEach(row => {
+                const div = document.createElement('div');
+                div.className = 'history-row';
+
+                div.appendChild(document.createTextNode(`${row.num}. `));
+
+                const wSpan = document.createElement('span');
+                wSpan.textContent = row.white.text;
+                if (row.white.is_cheat) wSpan.className = 'cheat-move-tag';
+                div.appendChild(wSpan);
+
+                if (row.black) {
+                    div.appendChild(document.createTextNode(' '));
+                    const bSpan = document.createElement('span');
+                    bSpan.textContent = row.black.text;
+                    if (row.black.is_cheat) bSpan.className = 'cheat-move-tag';
+                    div.appendChild(bSpan);
+                }
+
+                histEl.appendChild(div);
+            });
+
+            const container = histEl.parentElement;
+            if (container) container.scrollTop = container.scrollHeight;
+        }
+
+        function debounce(fn, delay) {
+            let timer = null;
+            return function (...args) {
+                clearTimeout(timer);
+                timer = setTimeout(() => fn.apply(this, args), delay);
+            };
+        }
+
+        // ---------- EVAL BAR ----------
+        function setEvalBar(score) {
+            const bar = document.getElementById('eval-bar');
+            const text = document.getElementById('eval-text');
+            let percent = 50 + (Math.max(-5, Math.min(5, score)) / 5) * 40;
+            bar.style.width = percent + '%';
+            text.textContent = score > 0 ? '+' + score.toFixed(1) : score.toFixed(1);
+        }
+
+        // ---------- ЧАТ ----------
+        function openChat() { $('#chat-sidebar').addClass('open'); $('body').addClass('sidebar-opened'); }
+        function closeChat() { $('#chat-sidebar').removeClass('open'); $('body').removeClass('sidebar-opened'); }
+        $('#toggle-chat-btn').click(openChat);
+        $('#close-chat-btn').click(closeChat);
+
+        // ---------- ПОДСВЕТКА ----------
+        function updateHighlight(data, isHint = false) {
+            if (!isHint) {
+                $('#my-board .square-55d63').removeClass('highlight-square hint-square');
+                if (data) {
+                    $('#my-board .square-' + data.from).addClass('highlight-square');
+                    $('#my-board .square-' + data.to).addClass('highlight-square');
+                }
+            } else {
+                $('#my-board .square-55d63').removeClass('hint-square');
+                if (data) {
+                    $('#my-board .square-' + data.from).addClass('hint-square');
+                    $('#my-board .square-' + data.to).addClass('hint-square');
+                }
+            }
+        }
+
+        // ---------- СЪЕДЕННЫЕ ФИГУРЫ ----------
+        function updateCapturedPieces(captured) {
+            if (!captured) return;
+            const pieceEmojis = { 'p':'♟','r':'♜','n':'♞','b':'♝','q':'♛','P':'♙','R':'♖','N':'♘','B':'♗','Q':'♕' };
+            const whiteEl = document.getElementById('white-captured');
+            const blackEl = document.getElementById('black-captured');
+            whiteEl.textContent = '';
+            blackEl.textContent = '';
+            (captured.w_captured || []).forEach(p => whiteEl.appendChild(document.createTextNode(pieceEmojis[p] || p)));
+            (captured.b_captured || []).forEach(p => blackEl.appendChild(document.createTextNode(pieceEmojis[p] || p)));
+            window.lastCaptured = (captured.w_captured?.length || 0) + (captured.b_captured?.length || 0);
+        }
+
+        // ---------- ЛЕГАЛЬНЫЕ ХОДЫ ----------
+        let legalMoveSquares = [];
+        function clearLegalMoves() {
+            legalMoveSquares.forEach(sq => {
+                $('#my-board .square-' + sq).find('.legal-move-dot').remove();
+            });
+            legalMoveSquares = [];
+        }
+        function showLegalMoves(source) {
+            if (isEditorMode || !legalMovesHintEnabled || isGameOver || isWaiting) return;
+            clearLegalMoves();
+            $.ajax({
+                url: '/legal_moves',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({ square: source }),
+                success: function(data) {
+                    if (!data.moves || data.moves.length === 0) return;
+                    data.moves.forEach(moveUci => {
+                        const target = moveUci.slice(2, 4);
+                        const $sq = $('#my-board .square-' + target);
+                        if ($sq.length) {
+                            const dot = $('<div class="legal-move-dot"></div>');
+                            $sq.append(dot);
+                            legalMoveSquares.push(target);
+                        }
+                    });
+                }
+            });
+        }
+
+        // ---------- ДОСКА ----------
+        function onDragStart(source, piece) {
+            if (isEditorMode) return true;
+            if (isGameOver || isWaiting) return false;
+            if (userColor === 'white' && piece.search(/^w/) === -1) return false;
+            if (userColor === 'black' && piece.search(/^b/) === -1) return false;
+        }
+
+        function onDrop(source, target) {
+            if (isEditorMode) return;
+            if (isWaiting) return 'snapback';
+            clearLegalMoves();
+            $('#top-lines-card').slideUp(150);
+
+            let moveNotation = source + target;
+            const pieceOnSquare = board.position()[source];
+            if ((userColor === 'white' && target.includes('8')) || (userColor === 'black' && target.includes('1'))) {
+                if (pieceOnSquare === 'wP' || pieceOnSquare === 'bP') moveNotation += 'q';
+            }
+
+            setBoardBusy(true);
+            $.ajax({
+                url: '/move',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({ move: moveNotation }),
+                success: function (data) {
+                    currentFen = data.fen;
+                    board.position(data.fen);
+                    if (data.highlight) updateHighlight(data.highlight, false);
+                    if (data.history) renderHistory(data.history);
+
+                    const prevCaptured = window.lastCaptured;
+                    if (data.captured) updateCapturedPieces(data.captured);
+                    if (window.lastCaptured > prevCaptured) playSound('capture');
+                    else playSound('move');
+
+                    if (data.eval !== undefined) setEvalBar(data.eval);
+                    if (data.classification) {
+                        appendMessage('Система', `Анализ хода: <b>${data.classification}</b> (потеря: ${data.cpl} сант.)`, true);
+                    }
+
+                    if (data.game_over || data.status === 'game_over') {
+                        handleGameOver(data.result);
+                        if (data.review) {
+                            $('#ai-review-card').slideDown(500);
+                            typeWriterEffect('ai-review-text', data.review, 20);
+                        }
+                    }
+                },
+                error: function (xhr) {
+                    const msg = xhr.responseJSON?.error || 'Неизвестная ошибка';
+                    appendMessage('Система', msg);
+                    if (xhr.responseJSON?.fen) {
+                        currentFen = xhr.responseJSON.fen;
+                        board.position(xhr.responseJSON.fen);
+                    } else {
+                        board.position(currentFen);
+                    }
+                },
+                complete: function () { setBoardBusy(false); }
+            });
+        }
+
+        function setBoardBusy(busy) {
+            isWaiting = busy;
+            $('#my-board').toggleClass('board-busy', busy);
+            $('#reset-btn, #undo-btn, #hint-btn, #top3-btn').prop('disabled', busy);
+        }
+
+        function handleGameOver(result) {
+            isGameOver = true;
+            let text = 'Игра окончена! ';
+            playSound('gameover');
+            if ((result === '1-0' && userColor === 'white') || (result === '0-1' && userColor === 'black')) {
+                text += '🎉 ТЫ ВЫИГРАЛ!';
+                $('#status-banner').css('background-color', '#16a34a');
+            } else if ((result === '0-1' && userColor === 'white') || (result === '1-0' && userColor === 'black')) {
+                text += '😡 Выиграл ИИ (' + aName + ').';
+                $('#status-banner').css('background-color', '#dc2626');
+            } else {
+                text += '🤝 Ничья / Пат!';
+                $('#status-banner').css('background-color', '#4b5563');
+            }
+            const banner = document.getElementById('status-banner');
+            banner.textContent = text;
+            banner.style.display = 'block';
+            appendMessage('Система', text);
+        }
+
+        // ---------- ЧАТ (БЕЗ XSS) ----------
+        function appendMessage(sender, text, allowHtml = false) {
+            const isUser = sender === 'Вы' || sender === pName;
+            const displayName = isUser ? pName : (sender === 'Система' ? 'Система' : (sender === 'Мудрец' ? '🧘‍♂️ Мудрец' : aName));
+            const wrapper = document.createElement('div');
+            wrapper.className = `message-wrapper ${isUser ? 'user' : 'ai'}`;
+            const author = document.createElement('span');
+            author.className = 'message-author';
+            author.textContent = displayName;
+            const body = document.createElement('div');
+            body.className = 'message-text';
+            if (allowHtml) setSafeHtml(body, text);
+            else body.textContent = text;
+            wrapper.appendChild(author);
+            wrapper.appendChild(body);
+            document.getElementById('chat-box').appendChild(wrapper);
+            const box = document.getElementById('chat-box');
+            box.scrollTop = box.scrollHeight;
+        }
+
+        function sendMessage() {
+            const input = document.getElementById('chat-input');
+            const message = input.value.trim();
+            if (!message) return;
+            appendMessage(pName, message);
+            input.value = '';
+            $('#send-btn').prop('disabled', true);
+            $.ajax({
+                url: '/chat',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({ message: message }),
+                success: function (data) { appendMessage(aName, data.response); },
+                error: function () { appendMessage('Система', 'Ошибка отправки.'); },
+                complete: function () { $('#send-btn').prop('disabled', false); }
+            });
+        }
+
+        // ---------- ПЕЧАТНАЯ МАШИНКА ----------
+        function typeWriterEffect(elementId, text, speed = 20) {
+            const element = document.getElementById(elementId);
+            if (!element) return;
+            if (typeWriterTimer) { clearInterval(typeWriterTimer); typeWriterTimer = null; }
+            element.textContent = '';
+            let i = 0;
+            const scrollBox = document.getElementById('ai-review-body');
+            typeWriterTimer = setInterval(() => {
+                if (i < text.length) {
+                    element.textContent += text.charAt(i);
+                    i++;
+                    if (scrollBox) scrollBox.scrollTop = scrollBox.scrollHeight;
+                } else {
+                    clearInterval(typeWriterTimer);
+                    typeWriterTimer = null;
+                }
+            }, speed);
+        }
+
+        // ---------- СОХРАНЕНИЕ НАСТРОЕК ----------
+        const saveDifficulty = debounce(function (level) {
+            $.ajax({
+                url: '/set_difficulty',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({ level: level })
+            });
+        }, 250);
+
+        function saveNames() {
+            pName = document.getElementById('player-name-input').value.trim() || 'Игрок';
+            aName = document.getElementById('ai-name-input').value.trim() || 'Gemma 4';
+            $.ajax({
+                url: '/set_names',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({ player_name: pName, ai_name: aName }),
+                success: function () {
+                    $('.p-name').text(pName);
+                    $('#chat-header-title').text('💬 Чат с ' + aName);
+                }
+            });
+        }
+
+        // ---------- РЕДАКТОР ПОЗИЦИЙ: СИНХРОНИЗАЦИЯ FEN ----------
+        function buildFullEditorFen() {
+            if (!board) return 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1';
+            const placement = board.fen();
+            const turn = document.getElementById('editor-turn').value;
+            return `${placement} ${turn} - - 0 1`;
+        }
+
+        function updateEditorFenInput() {
+            if (!isEditorMode) return;
+            const fenInput = document.getElementById('editor-fen-input');
+            if (fenInput && document.activeElement !== fenInput) {
+                fenInput.value = buildFullEditorFen();
+            }
+        }
+
+        function applyFenToEditor(rawFen) {
+            const trimmed = rawFen.trim();
+            if (!trimmed) return;
+            const parts = trimmed.split(/\s+/);
+            const placement = parts[0];
+
+            if (!Chessboard.fenToObj(placement)) {
+                alert('Неверный формат FEN-строки! Проверьте правильность записи.');
+                updateEditorFenInput();
+                return;
+            }
+
+            if (parts[1] === 'w' || parts[1] === 'b') {
+                document.getElementById('editor-turn').value = parts[1];
+            }
+
+            board.position(placement, false);
+            $('#top-lines-card').hide();
+            $('#my-board .square-55d63').removeClass('highlight-square hint-square');
+            updateEditorFenInput();
+        }
+
+        // ---------- ИНИЦИАЛИЗАЦИЯ ДОСКИ ----------
+        function initBoard(customPosition = null) {
+            const posToUse = customPosition || (currentFen === 'start' ? 'start' : currentFen);
+            if (board) board.destroy();
+            board = Chessboard('my-board', {
+                draggable: true,
+                dropOffBoard: isEditorMode ? 'trash' : 'snapback',
+                sparePieces: isEditorMode,
+                position: posToUse,
+                onDragStart: onDragStart,
+                onDrop: onDrop,
+                onChange: function () {
+                    if (isEditorMode) {
+                        setTimeout(updateEditorFenInput, 10);
+                    }
+                },
+                onMouseoverSquare: (square) => showLegalMoves(square),
+                onMouseoutSquare: () => clearLegalMoves(),
+                orientation: userColor,
+                moveSpeed: animationEnabled ? 200 : 0,
+                snapbackSpeed: animationEnabled ? 100 : 0,
+                showNotation: showNotationEnabled,
+                pieceTheme: `{{ url_for('static', filename='vendor/pieces/') }}${currentTheme}/{piece}.${currentThemeExt}`
+            });
+            if (isEditorMode) {
+                updateEditorFenInput();
+            }
+        }
+
+        $(window).on('resize', function() {
+            if (board) board.resize();
+        });
+
+        // ---------- ТОП-3 STOCKFISH ----------
+        function renderTopLines(lines) {
+            const listEl = document.getElementById('top-lines-list');
+            listEl.innerHTML = '';
+            lines.forEach((item, idx) => {
+                const row = document.createElement('div');
+                row.className = 'top-line-item';
+
+                const left = document.createElement('span');
+                left.textContent = `${idx + 1}. ${item.line || item.san}`;
+
+                const right = document.createElement('span');
+                right.className = 'top-line-eval';
+                right.textContent = item.eval;
+
+                row.appendChild(left);
+                row.appendChild(right);
+                row.addEventListener('click', () => {
+                    updateHighlight({ from: item.from, to: item.to }, true);
+                });
+                listEl.appendChild(row);
+            });
+
+            if (lines.length > 0) {
+                updateHighlight({ from: lines[0].from, to: lines[0].to }, true);
+            }
+            $('#top-lines-card').slideDown(200);
+        }
+
+        function requestTop3Analysis(fenPayload = null) {
+            setBoardBusy(true);
+            $.ajax({
+                url: '/analyze_position',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify(fenPayload ? { fen: fenPayload } : {}),
+                success: function (data) {
+                    if (data.lines && data.lines.length > 0) {
+                        renderTopLines(data.lines);
+                    } else {
+                        appendMessage('Система', 'Stockfish не нашел вариантов для этой позиции.');
+                    }
+                },
+                error: function (xhr) {
+                    const msg = xhr.responseJSON?.error || 'Ошибка анализа позиции.';
+                    appendMessage('Система', '⚠️ ' + msg);
+                    alert(msg);
+                },
+                complete: function () { setBoardBusy(false); }
+            });
+        }
+
+        // ---------- УПРАВЛЕНИЕ РЕДАКТОРОМ ----------
+        $('#editor-toggle-btn').click(function () {
+            const savedPos = board ? board.position() : currentFen;
+            isEditorMode = !isEditorMode;
+            clearLegalMoves();
+            $('#top-lines-card').hide();
+
+            if (isEditorMode) {
+                $(this).text('✅ Выйти из редактора').css('background-color', '#16a34a');
+                $('#editor-controls').addClass('active');
+                $('#game-controls').hide();
+                $('.board-container').css('border', '2px solid #7c3aed');
+            } else {
+                $(this).text('🛠️ Редактор').css('background-color', '#7c3aed');
+                $('#editor-controls').removeClass('active');
+                $('#game-controls').show();
+                $('.board-container').css('border', $('#player-cheat-toggle').is(':checked') ? '2px solid #ef4444' : '1px solid #334155');
+            }
+            initBoard(isEditorMode ? savedPos : currentFen);
+        });
+
+        $('#editor-turn').change(updateEditorFenInput);
+
+        $('#editor-fen-input').on('keypress', function (e) {
+            if (e.which === 13) {
+                e.preventDefault();
+                applyFenToEditor(this.value);
+                this.blur();
+            }
+        });
+
+        $('#editor-fen-input').on('paste', function () {
+            const inputEl = this;
+            setTimeout(() => applyFenToEditor(inputEl.value), 20);
+        });
+
+        $('#editor-copy-fen-btn').click(function () {
+            const fenStr = buildFullEditorFen();
+            const btn = $(this);
+            navigator.clipboard.writeText(fenStr).then(() => {
+                btn.text('✅ Скопировано!');
+                setTimeout(() => btn.text('📋 Копировать'), 1500);
+            }).catch(() => {
+                const input = document.getElementById('editor-fen-input');
+                input.select();
+                document.execCommand('copy');
+                btn.text('✅ Скопировано!');
+                setTimeout(() => btn.text('📋 Копировать'), 1500);
+            });
+        });
+
+        $('#editor-clear-btn').click(function () {
+            if (board && isEditorMode) {
+                board.clear(false);
+                $('#top-lines-card').hide();
+                $('#my-board .square-55d63').removeClass('highlight-square hint-square');
+                updateEditorFenInput();
+            }
+        });
+
+        $('#editor-start-btn').click(function () {
+            if (board && isEditorMode) {
+                board.start(false);
+                $('#top-lines-card').hide();
+                $('#my-board .square-55d63').removeClass('highlight-square hint-square');
+                updateEditorFenInput();
+            }
+        });
+
+        $('#editor-analyze-btn').click(function () {
+            if (!isEditorMode) return;
+            requestTop3Analysis(buildFullEditorFen());
+        });
+
+        $('#editor-play-btn').click(function () {
+            if (!isEditorMode) return;
+            const fullFen = buildFullEditorFen();
+            setBoardBusy(true);
+            $.ajax({
+                url: '/set_custom_position',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({ fen: fullFen }),
+                success: function (data) {
+                    currentFen = data.fen;
+                    isGameOver = false;
+                    $('#status-banner').hide();
+                    $('#top-lines-card').hide();
+                    updateCapturedPieces({ w_captured: [], b_captured: [] });
+                    if (data.eval !== undefined) setEvalBar(data.eval);
+                    renderHistory(data.history, 'Кастомная позиция установлена...');
+
+                    isEditorMode = false;
+                    $('#editor-toggle-btn').text('🛠️ Редактор').css('background-color', '#7c3aed');
+                    $('#editor-controls').removeClass('active');
+                    $('#game-controls').show();
+                    $('.board-container').css('border', $('#player-cheat-toggle').is(':checked') ? '2px solid #ef4444' : '1px solid #334155');
+                    initBoard(currentFen);
+                    if (data.highlight) updateHighlight(data.highlight, false);
+                    appendMessage('Система', '♟️ Новая позиция применена! Можно продолжать партию.');
+                },
+                error: function (xhr) {
+                    const msg = xhr.responseJSON?.error || 'Не удалось применить позицию.';
+                    alert(msg);
+                },
+                complete: function () { setBoardBusy(false); }
+            });
+        });
+
+        $('#top3-btn').click(function () {
+            if (isGameOver || isWaiting) return;
+            requestTop3Analysis(null);
+        });
+
+        $('#close-top-lines-btn').click(function () {
+            $('#top-lines-card').slideUp(150);
+            $('#my-board .square-55d63').removeClass('hint-square');
+        });
+
+        // ---------- НАСТРОЙКИ UI ----------
+        $('#settings-btn').click(() => $('#settings-overlay').addClass('open'));
+        $('#settings-close-btn').click(() => $('#settings-overlay').removeClass('open'));
+        $('#settings-overlay').click(function(e) { if (e.target === this) $(this).removeClass('open'); });
+
+        $('#player-name-input, #ai-name-input').on('keyup blur', function(e) {
+            if (e.type === 'keyup' && e.which !== 13) return;
+            saveNames();
+        });
+
+        $('#color-select').change(function () {
+            userColor = this.value;
+            board.orientation(userColor);
+            document.getElementById('your-color-text').textContent = userColor === 'white' ? 'Белые ⚪' : 'Чёрные ⚫';
+            $.ajax({
+                url: '/set_color',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({ color: userColor }),
+                success: function () { $('#reset-btn').click(); }
+            });
+        });
+
+        $('#role-select').change(function () {
+            $.ajax({
+                url: '/set_role',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({ role: this.value })
+            });
+        });
+
+        $('#difficulty-range').on('input', function () {
+            const val = parseInt($(this).val(), 10);
+            document.getElementById('difficulty-val').textContent = val;
+            saveDifficulty(val);
+        });
+
+        $('#piece-theme-select').change(function () {
+            const savedPos = board ? board.position() : null;
+            currentTheme = this.value;
+            currentThemeExt = $(this).find(':selected').data('ext');
+            initBoard(isEditorMode ? savedPos : null);
+        });
+
+        $('#show-notation').change(function () {
+            const savedPos = board ? board.position() : null;
+            showNotationEnabled = this.checked;
+            initBoard(isEditorMode ? savedPos : null);
+        });
+
+        $('#animation-enabled').change(function () {
+            const savedPos = board ? board.position() : null;
+            animationEnabled = this.checked;
+            initBoard(isEditorMode ? savedPos : null);
+        });
+
+        $('#legal-moves-hint').change(function () {
+            legalMovesHintEnabled = this.checked;
+            if (!legalMovesHintEnabled) clearLegalMoves();
+        });
+
+        $('#sounds-enabled').change(function() { soundsEnabled = this.checked; });
+
+        // ---------- КНОПКИ ----------
+        $('#reset-btn').click(function () {
+            setBoardBusy(true);
+            $.ajax({
+                url: '/reset',
+                type: 'POST',
+                success: function (data) {
+                    currentFen = data.fen;
+                    board.position(data.fen);
+                    isGameOver = false;
+                    $('#status-banner').hide();
+                    $('#top-lines-card').hide();
+                    $('#my-board .square-55d63').removeClass('highlight-square hint-square');
+                    if (data.highlight) updateHighlight(data.highlight, false);
+                    updateCapturedPieces({ w_captured: [], b_captured: [] });
+                    setEvalBar(data.eval || 0);
+                    if (typeWriterTimer) { clearInterval(typeWriterTimer); typeWriterTimer = null; }
+                    $('#ai-review-card').slideUp(250, function () {
+                        document.getElementById('ai-review-text').textContent = '';
+                    });
+                    renderHistory(data.history);
+                    document.getElementById('chat-box').innerHTML = '<div class="system-welcome">Новая партия началась! Ходи или пиши!</div>';
+                },
+                complete: function () { setBoardBusy(false); }
+            });
+        });
+
+        $('#undo-btn').click(function () {
+            if (isGameOver) return;
+            setBoardBusy(true);
+            $.ajax({
+                url: '/undo',
+                type: 'POST',
+                success: function (data) {
+                    currentFen = data.fen;
+                    board.position(data.fen);
+                    $('#top-lines-card').hide();
+                    $('#my-board .square-55d63').removeClass('highlight-square hint-square');
+                    if (data.highlight) updateHighlight(data.highlight, false);
+                    renderHistory(data.history);
+                    if (data.captured) updateCapturedPieces(data.captured);
+                    if (data.eval !== undefined) setEvalBar(data.eval);
+                    appendMessage('Система', '↩️ Ход отменен.');
+                },
+                error: function (xhr) { appendMessage('Система', xhr.responseJSON?.error || 'Нечего отменять'); },
+                complete: function () { setBoardBusy(false); }
+            });
+        });
+
+        $('#hint-btn').click(function () {
+            if (isGameOver) return;
+            const btn = $(this).prop('disabled', true);
+            setBoardBusy(true);
+            $.ajax({
+                url: '/hint',
+                type: 'POST',
+                success: function (data) {
+                    if (data.hint) {
+                        updateHighlight(data.hint, true);
+                        appendMessage('Мудрец', `💡 Рекомендую: <b>${data.san}</b>`, true);
+                        openChat();
+                    }
+                },
+                error: function (xhr) { appendMessage('Система', xhr.responseJSON?.error || 'Не удалось получить подсказку.'); },
+                complete: function () { btn.prop('disabled', false); setBoardBusy(false); }
+            });
+        });
+
+        $('#export-pgn-btn').click(function () {
+            window.location.href = '/export_pgn';
+        });
+
+        $('#save-btn').click(function() {
+            $.ajax({
+                url: '/save_game', type: 'POST',
+                success: () => appendMessage('Система', '💾 Партия сохранена!'),
+                error: (xhr) => appendMessage('Система', xhr.responseJSON?.error || 'Ошибка сохранения.')
+            });
+        });
+
+        function loadSavedGameById(id) {
+            setBoardBusy(true);
+            $.ajax({
+                url: '/load_game/' + id,
+                type: 'POST',
+                success: function(data) {
+                    currentFen = data.fen;
+                    if (data.player_color) {
+                        userColor = data.player_color;
+                        $('#color-select').val(userColor);
+                        document.getElementById('your-color-text').textContent = userColor === 'white' ? 'Белые ⚪' : 'Чёрные ⚫';
+                        board.orientation(userColor);
+                    }
+                    board.position(data.fen);
+                    renderHistory(data.history);
+                    if (data.captured) updateCapturedPieces(data.captured);
+                    if (data.player_name) {
+                        pName = data.player_name;
+                        $('#player-name-input').val(pName);
+                        $('.p-name').text(pName);
+                    }
+                    if (data.ai_name) {
+                        aName = data.ai_name;
+                        $('#ai-name-input').val(aName);
+                        $('#chat-header-title').text('💬 Чат с ' + aName);
+                    }
+                    $('#load-overlay').removeClass('open');
+                    appendMessage('Система', '📂 Партия загружена!');
+                    isGameOver = false;
+                    $('#status-banner').hide();
+                    $('#top-lines-card').hide();
+                    updateHighlight(data.highlight || null, false);
+                    setEvalBar(data.eval || 0);
+                },
+                error: function(xhr) {
+                    alert(xhr.responseJSON?.error || 'Ошибка загрузки партии');
+                },
+                complete: function() { setBoardBusy(false); }
+            });
+        }
+
+        $('#load-btn').click(function() {
+            $.ajax({
+                url: '/load_games',
+                type: 'GET',
+                success: function(games) {
+                    const listEl = document.getElementById('saved-games-list');
+                    listEl.innerHTML = '';
+
+                    if (!games || games.length === 0) {
+                        listEl.textContent = 'Нет сохраненных партий.';
+                    } else {
+                        games.forEach(g => {
+                            const item = document.createElement('div');
+                            item.className = 'saved-game-item';
+
+                            const meta = document.createElement('div');
+                            meta.className = 'saved-game-meta';
+
+                            const title = document.createElement('strong');
+                            title.textContent = `${g.player_name} vs ${g.ai_name} (${g.result})`;
+
+                            const sub = document.createElement('span');
+                            sub.className = 'saved-game-sub';
+                            sub.textContent = `ID #${g.id} • ${g.date}`;
+
+                            meta.appendChild(title);
+                            meta.appendChild(sub);
+
+                            const loadBtn = document.createElement('button');
+                            loadBtn.className = 'btn';
+                            loadBtn.style.padding = '0.3rem 0.65rem';
+                            loadBtn.style.fontSize = '0.8rem';
+                            loadBtn.textContent = 'Открыть';
+                            loadBtn.addEventListener('click', () => loadSavedGameById(g.id));
+
+                            item.appendChild(meta);
+                            item.appendChild(loadBtn);
+                            listEl.appendChild(item);
+                        });
+                    }
+
+                    $('#load-overlay').addClass('open');
+                }
+            });
+        });
+
+        $('#load-close-btn').click(() => $('#load-overlay').removeClass('open'));
+        $('#load-overlay').click(function(e) { if (e.target === this) $(this).removeClass('open'); });
+
+        $('#player-cheat-toggle').change(function () {
+            const isEnabled = this.checked;
+            $.ajax({
+                url: '/toggle_player_cheat',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({ enabled: isEnabled }),
+                success: function () {
+                    if (isEnabled) {
+                        appendMessage('Система', '🔥 <b>Режим Бога активирован!</b> Теперь ты можешь двигать фигуры куда угодно и стирать врагов.', true);
+                        $('.board-container').css('border', '2px solid #ef4444');
+                    } else {
+                        appendMessage('Система', 'Режим Бога отключен. Возвращаемся к честной игре.', true);
+                        $('.board-container').css('border', isEditorMode ? '2px solid #7c3aed' : '1px solid #334155');
+                    }
+                }
+            });
+        });
+
+        $('#send-btn').click(sendMessage);
+        $('#chat-input').keypress(function (e) {
+            if (e.which === 13) sendMessage();
+        });
+
+        $(document).on('click', '#toggle-review-btn', function () {
+            $(this).toggleClass('collapsed');
+            $('#ai-review-body').toggleClass('collapsed');
+        });
+
+        // ---------- ВОССТАНОВЛЕНИЕ СОСТОЯНИЯ ПОСЛЕ ПЕРЕЗАГРУЗКИ ----------
+        $('#color-select').val(userColor);
+        document.getElementById('your-color-text').textContent = userColor === 'white' ? 'Белые ⚪' : 'Чёрные ⚫';
+        $('#role-select').val(INITIAL_STATE.current_role || 'aggressive');
+        $('#difficulty-range').val(INITIAL_STATE.stockfish_level || 20);
+        document.getElementById('difficulty-val').textContent = INITIAL_STATE.stockfish_level || 20;
+
+        if (INITIAL_STATE.player_cheat_mode) {
+            $('#player-cheat-toggle').prop('checked', true);
+            $('.board-container').css('border', '2px solid #ef4444');
+        }
+
+        initBoard(currentFen);
+        setEvalBar(INITIAL_STATE.eval || 0);
+        renderHistory(INITIAL_STATE.history);
+        if (INITIAL_STATE.captured) updateCapturedPieces(INITIAL_STATE.captured);
+        if (INITIAL_STATE.highlight) updateHighlight(INITIAL_STATE.highlight, false);
+    });
+    </script>
+</body>
+</html>
